@@ -51,29 +51,19 @@ struct HNSWGraph {
     max_level: usize,
     m: usize,
     m_max0: usize,
-    ef_const: usize,
+    ef_construction: u32,
     m_inv_ln: f64,
     rng: rand::rngs::ThreadRng,
 }
 
 impl HNSWGraph {
     fn is_empty(&self) -> bool {
-        self.nodes.len() == 0
+        self.nodes.is_empty()
     }
 
     fn insert_node(&mut self, vec: Vec<Vec<f32>>) {
-        let u: f64 = self.rng.random_range(0.1..1.0);
+        let u: f64 = 1.0 - self.rng.random_range(0.0..1.0);
         let level = (-u.ln() * self.m_inv_ln) as usize;
-
-        if self.is_empty() {
-            for l in 0..=level {
-                let node = Node::new(vec.clone());
-                self.nodes.push(node);
-            }
-            self.entry_point = Some(0);
-            self.max_level = level;
-            return;
-        }
 
         self.nodes.push(Node {
             vector: vec,
@@ -81,16 +71,27 @@ impl HNSWGraph {
         });
         let new_node_idx = self.nodes.len() - 1;
 
+        if new_node_idx == 0 {
+            self.entry_point = Some(0);
+            self.max_level = level;
+            return;
+        }
+
         let mut ep = self.entry_point;
-        for l in self.max_level..level + 1 {
+        for l in (level + 1..=self.max_level).rev() {
             let w = self.search_level(&self.nodes[new_node_idx].vector, ep.unwrap(), l, 1);
             ep = Some(w.iter().min().unwrap().id);
         }
 
-        for l in level..0 {
-            let w = self.search_level(&self.nodes[new_node_idx].vector, ep.unwrap(), l, 150);
+        for l in (0..=self.max_level.min(level)).rev() {
+            let w = self.search_level(
+                &self.nodes[new_node_idx].vector,
+                ep.unwrap(),
+                l,
+                self.ef_construction,
+            );
             let l_cand: Vec<usize> = w.iter().map(|&e| e.id).collect();
-            let nei = self.select_neighbours(self.m, ep.unwrap(), &l_cand);
+            let nei = self.select_neighbours(self.m, new_node_idx, &l_cand);
             for n in nei.iter() {
                 let nei_arr = self.nodes[new_node_idx].nei.entry(l).or_default();
                 nei_arr.push(*n);
@@ -112,7 +113,7 @@ impl HNSWGraph {
 
         if level > self.max_level {
             self.max_level = level;
-            self.entry_point = ep;
+            self.entry_point = Some(new_node_idx);
         }
     }
 
