@@ -1,3 +1,5 @@
+mod hnsw_graph;
+
 use std::collections::HashMap;
 
 struct Arena {
@@ -96,7 +98,7 @@ impl Trie {
         };
 
         if maybe_parent_log_count != Some(log_size) {
-            HNSWGraph::materialize_hnsw();
+            // materialize hnsw.
         } else {
             // inherit index
         }
@@ -177,14 +179,6 @@ impl ObjectNLabels {
         Self::add_label_freq_to_arena_sorted(arena, &label_freq_map);
 
         Self::build_obj_n_label_id_set(arena, obj_labels);
-    }
-}
-
-struct HNSWGraph {}
-
-impl HNSWGraph {
-    fn materialize_hnsw() {
-        todo!();
     }
 }
 
