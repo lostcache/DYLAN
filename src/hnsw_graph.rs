@@ -123,11 +123,11 @@ impl HNSWGraph {
         node: usize,
         candidate_node_idx_slice: &[usize],
     ) -> Vec<usize> {
-        let mut selected: BinaryHeap<usize> = BinaryHeap::new();
-        let mut discarded: BinaryHeap<Reverse<usize>> = BinaryHeap::new();
         let mut candidates: Vec<(f32, usize)> = candidate_node_idx_slice
             .iter()
-            .map(|&idx| -> (f32, usize) {
+            .copied()
+            .filter(|&idx| idx != node)
+            .map(|idx| {
                 (
                     Self::dist(&self.nodes[node].vector, &self.nodes[idx].vector),
                     idx,
@@ -135,27 +135,33 @@ impl HNSWGraph {
             })
             .collect();
         candidates.sort_unstable_by(|(dist_a, _), (dist_b, _)| dist_a.total_cmp(dist_b));
-        let cand_sorted_idx: Vec<usize> = candidates.into_iter().map(|(_, idx)| idx).collect();
 
-        for cand in cand_sorted_idx {
-            if let Some(sel) = selected.peek() {
-                if Self::dist(&self.nodes[node].vector, &self.nodes[cand].vector)
-                    < Self::dist(&self.nodes[node].vector, &self.nodes[*sel].vector)
-                {
-                    selected.push(cand);
-                } else {
-                    discarded.push(Reverse(cand));
-                }
+        let mut selected: Vec<usize> = Vec::with_capacity(m);
+        let mut discarded: Vec<usize> = Vec::new();
+
+        for (dist_to_node, cand) in candidates {
+            if selected.len() == m {
+                break;
+            }
+            let is_closer_to_node = selected.iter().all(|&r| {
+                dist_to_node < Self::dist(&self.nodes[cand].vector, &self.nodes[r].vector)
+            });
+
+            if is_closer_to_node {
+                selected.push(cand);
+            } else {
+                discarded.push(cand);
             }
         }
 
-        while selected.len() < m
-            && let Some(Reverse(dis)) = discarded.pop()
-        {
+        for dis in discarded {
+            if selected.len() == m {
+                break;
+            }
             selected.push(dis);
         }
 
-        selected.into_iter().map(|e| e).collect()
+        selected
     }
 
     fn search(&self, q: Vec<Vec<f32>>, k: usize, ef_search: usize) -> Option<Vec<usize>> {
