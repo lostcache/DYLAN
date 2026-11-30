@@ -9,11 +9,12 @@ struct Node {
 }
 
 impl Node {
-    fn new(vec: Vec<Vec<f32>>) -> Self {
-        Node {
-            vector: vec,
-            nei: HashMap::new(),
+    fn new(vec: Vec<Vec<f32>>, level: usize) -> Self {
+        let mut nei = HashMap::with_capacity(level + 1);
+        for l in 0..=level {
+            nei.insert(l, Vec::new());
         }
+        Node { vector: vec, nei }
     }
 }
 
@@ -45,30 +46,41 @@ impl PartialOrd for Candidate {
     }
 }
 
-struct HNSWGraph {
+pub struct HNSWGraph {
     nodes: Vec<Node>,
     entry_point: Option<usize>,
     max_level: usize,
     m: usize,
     m_max0: usize,
-    ef_construction: u32,
+    ef_construction: usize,
     m_inv_ln: f64,
     rng: rand::rngs::ThreadRng,
 }
 
 impl HNSWGraph {
-    fn is_empty(&self) -> bool {
+    pub fn new(m: usize, ef_construction: usize) -> Self {
+        assert!(m >= 2, "m must be at least 2");
+        HNSWGraph {
+            nodes: Vec::new(),
+            entry_point: None,
+            max_level: 0,
+            m,
+            m_max0: 2 * m,
+            ef_construction,
+            m_inv_ln: 1.0 / (m as f64).ln(),
+            rng: rand::rng(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
         self.nodes.is_empty()
     }
 
-    fn insert_node(&mut self, vec: Vec<Vec<f32>>) {
+    pub fn insert_node(&mut self, vec: Vec<Vec<f32>>) {
         let u: f64 = 1.0 - self.rng.random_range(0.0..1.0);
         let level = (-u.ln() * self.m_inv_ln) as usize;
 
-        self.nodes.push(Node {
-            vector: vec,
-            nei: HashMap::new(),
-        });
+        self.nodes.push(Node::new(vec, level));
         let new_node_idx = self.nodes.len() - 1;
 
         if new_node_idx == 0 {
@@ -164,54 +176,74 @@ impl HNSWGraph {
         selected
     }
 
-    fn search(&self, q: Vec<Vec<f32>>, k: usize, ef_search: usize) -> Option<Vec<usize>> {
+    pub fn search(&self, q: &[Vec<f32>], k: usize, ef_search: usize) -> Option<Vec<usize>> {
         if self.is_empty() {
             return None;
         }
 
-        let mut ep = self.entry_point;
+        let mut ep = self.entry_point?;
         let ll = self.max_level;
 
-        for l in ll..0 {
-            let w = self.search_level(&q, ep.unwrap(), l, 1);
-            ep = Some(w.peek().unwrap().id);
+        for l in (1..=ll).rev() {
+            let w = self.search_level(q, ep, l, 1);
+            ep = w.iter().min().unwrap().id;
         }
 
-        let w = self.search_level(&q, ep.unwrap(), ef_search, 0);
+        let w = self.search_level(q, ep, 0, ef_search.max(k));
 
-        let res: Vec<usize> = w.iter().take(k).map(|ele| ele.id).collect();
+        let res: Vec<usize> = w
+            .into_sorted_vec()
+            .into_iter()
+            .take(k)
+            .map(|ele| ele.id)
+            .collect();
         Some(res)
     }
 
-    fn dist(v1: &[Vec<f32>], v2: &[Vec<f32>]) -> f32 {
-        0 as f32
+    fn dist(_v1: &[Vec<f32>], _v2: &[Vec<f32>]) -> f32 {
+        0.0
     }
 
     fn search_level(
         &self,
-        q: &Vec<Vec<f32>>,
+        q: &[Vec<f32>],
         ep: usize,
         level: usize,
-        ef_search: u32,
+        ef_search: usize,
     ) -> BinaryHeap<Candidate> {
-        let mut res: BinaryHeap<Candidate> = BinaryHeap::new();
-        let mut cand: BinaryHeap<Reverse<Candidate>> = BinaryHeap::new();
-        cand.push(Reverse(Candidate {
+        let ep_cand = Candidate {
             dist: Self::dist(&self.nodes[ep].vector, q),
             id: ep,
-        }));
+        };
+        let mut res: BinaryHeap<Candidate> = BinaryHeap::new();
+        let mut cand: BinaryHeap<Reverse<Candidate>> = BinaryHeap::new();
+        res.push(ep_cand);
+        cand.push(Reverse(ep_cand));
+
         let mut visited: HashSet<usize> = HashSet::new();
         visited.insert(ep);
 
         while let Some(Reverse(candi)) = cand.pop() {
-            for &nei in self.nodes[candi.id].nei[&level].iter() {
-                if visited.contains(&nei) {
+            if res.len() >= ef_search
+                && res
+                    .peek()
+                    .is_some_and(|furthest| candi.dist > furthest.dist)
+            {
+                break;
+            }
+
+            let Some(neighbors) = self.nodes[candi.id].nei.get(&level) else {
+                continue;
+            };
+
+            for &nei in neighbors {
+                if !visited.insert(nei) {
                     continue;
                 }
 
                 let dist_nei = Self::dist(&self.nodes[nei].vector, q);
-                if res.len() < ef_search as usize
-                    || res.peek().is_some_and(|res_cand| dist_nei < res_cand.dist)
+                if res.len() < ef_search
+                    || res.peek().is_some_and(|furthest| dist_nei < furthest.dist)
                 {
                     let next = Candidate {
                         dist: dist_nei,
@@ -219,8 +251,7 @@ impl HNSWGraph {
                     };
                     cand.push(Reverse(next));
                     res.push(next);
-                    visited.insert(nei);
-                    if res.len() > ef_search as usize {
+                    if res.len() > ef_search {
                         res.pop();
                     }
                 }
